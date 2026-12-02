@@ -12,7 +12,7 @@ function toCube(col, row) {
   return { q, r: row, s: -q - row };
 }
 
-export function hexDist(c1, r1, c2, r2) {
+function cubeDist(c1, r1, c2, r2) {
   const a = toCube(c1, r1);
   const b = toCube(c2, r2);
   return Math.max(Math.abs(a.q - b.q), Math.abs(a.r - b.r), Math.abs(a.s - b.s));
@@ -21,7 +21,7 @@ export function hexDist(c1, r1, c2, r2) {
 const EVEN_DIRS = [[1, 0], [0, -1], [-1, -1], [-1, 0], [-1, 1], [0, 1]];
 const ODD_DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [0, 1], [1, 1]];
 
-export function neighbors(col, row) {
+function findNeighbors(col, row) {
   const dirs = row & 1 ? ODD_DIRS : EVEN_DIRS;
   const out = [];
   for (const [dc, dr] of dirs) {
@@ -31,3 +31,19 @@ export function neighbors(col, row) {
   }
   return out;
 }
+
+// Both are looked up from tables: fights call them thousands of times, and bots run many fights.
+const CELLS = COLS * ROWS;
+const DIST = new Uint8Array(CELLS * CELLS);
+const NEIGHBORS = [];
+for (let a = 0; a < CELLS; a++) {
+  const c = a % COLS;
+  const r = Math.floor(a / COLS);
+  NEIGHBORS.push(findNeighbors(c, r));
+  for (let b = 0; b < CELLS; b++) DIST[a * CELLS + b] = cubeDist(c, r, b % COLS, Math.floor(b / COLS));
+}
+
+export const hexDist = (c1, r1, c2, r2) => DIST[(r1 * COLS + c1) * CELLS + r2 * COLS + c2];
+
+// Shared list of [col, row] pairs: don't modify it.
+export const neighbors = (col, row) => NEIGHBORS[row * COLS + col];

@@ -21,11 +21,14 @@
 import fs from 'node:fs';
 import { UNITS, TRAITS, mythicScale } from '../js/data.js';
 import { Combat, activeTiers } from '../js/combat.js';
-import { Game } from '../js/game.js';
+import { Game, BOT_TUNE } from '../js/game.js';
 import { AUGMENTS, traitBonus } from '../js/augments.js';
 import { RULES, ruleTraitBonus } from '../js/rules.js';
 import { TERRAIN } from '../js/terrain.js';
 import { COLS, cellKey } from '../js/hex.js';
+
+BOT_TUNE.tries = 5; // the full search is too slow for this many games
+BOT_TUNE.fights = 4;
 
 const args = process.argv.slice(2);
 const quick = args.includes('--quick');

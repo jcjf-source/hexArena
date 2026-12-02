@@ -5,7 +5,7 @@
 import {
   UNITS, POOL_SIZE, SHOP_ODDS, MYTHIC_SHOP, mythicScale, XP_TO_LEVEL, MAX_LEVEL, isPveRound, creepWave,
 } from './data.js';
-import { Combat, countTraits, activeTiers, traitTier, randomSeed } from './combat.js';
+import { Combat, countTraits, activeTiers, randomSeed } from './combat.js';
 import {
   AUGMENTS, AUGMENT_ROUNDS, AUGMENT_EXTRA_TIME, has, combatMods, mergeMods, traitBonus, rollChoices,
 } from './augments.js';
@@ -13,6 +13,7 @@ import {
   rollRule, ruleName, ruleIcon, ruleEcon, ruleMods, ruleTraitBonus, terrainTiles, terrainShiftEvery,
 } from './rules.js';
 import { makeTerrain, terrainAt } from './terrain.js';
+import { scoreBoard, randomChange, bestLineup } from './bottune.js';
 
 export const BOARD_W = 7;
 export const BOARD_H = 4;
@@ -27,7 +28,10 @@ const RESULTS_TIME = 2.5;
 
 // Bot economy (see aiTurn). Tuned in bot A/B games: one bot playing this way won 53% of games
 // against seven of the old bots (even is 12.5%).
-const BOT_ECON = {
+export const BOT_ECON = {
+  levelPace: 3,      // aim for a level every this many rounds (faster is clearly worse)
+  planOwned: 1.5,    // how strongly plans stick to units already owned (see aiPlan)
+  econAugment: 0.05, // how good an economy augment is early on, as a scoreBoard gain
   bankFrom: 4,       // start protecting interest from this round
   spikeRound: 16,    // spend the bank from this round, plus 0 to spikeSpread - 1 per bot (earlier is much worse)
   spikeSpread: 3,
@@ -37,6 +41,11 @@ const BOT_ECON = {
   rolls: 15,         // most rerolls per turn while spending
   fast8Chance: 1 / 3, // share of bots that skip early levels, then rush level 8 at their spike
 };
+
+// Bot board tuning (see aiTune): changes to try per turn, fights each change is judged on,
+// the time it may take per planning frame, and the most it may
+// take at once when combat starts before it's done. A fight costs ~0.25 ms.
+export const BOT_TUNE = { tries: 40, fights: 8, frameMs: 5, flushMs: 300 };
 
 const BOT_NAMES = ['Ember Bot', 'Tidal Bot', 'Grove Bot', 'Storm Bot', 'Void Bot', 'Iron Bot', 'Arcane Bot', 'Rune Bot'];
 
@@ -164,6 +173,7 @@ function newPlayer(id, name, isHuman) {
     augments: [], augChoices: [], freeReroll: false,
     spikeRound: BOT_ECON.spikeRound + rand(BOT_ECON.spikeSpread), // this and fast8 are only used while a bot plays this seat
     fast8: Math.random() < BOT_ECON.fast8Chance,
+    scouted: null, // the team this player last fought with; bots test their boards against it
   };
 }
 
@@ -189,6 +199,7 @@ export class Game {
     this.speed = 1;
     this.matches = [];
     this.cycleMet = new Set(); // pairKeys already played in the current rotation
+    this.botWork = []; // board tuning left to do this planning phase (generators)
     this.lastMet = {}; // pairKey -> round they last fought
     this.combatClock = 0;
     this.combatDur = 0;
@@ -438,9 +449,11 @@ export class Game {
     p.augChoices = rollChoices(p.augments, traits);
   }
 
-  // Bots: a crest for a trait they're building, else a combat augment, else anything.
+  // Bots test augments in simulated fights. With no one scouted yet: a crest for a trait
+  // they're building, else a combat augment, else anything.
   aiPickAugment(p) {
     if (!p.augChoices.length) return;
+    if (this.aiTestAugments(p)) return;
     const counts = countTraits(allUnits(p).map((l) => l.unit));
     const score = (id) => {
       const a = AUGMENTS[id];
@@ -451,6 +464,47 @@ export class Game {
     let best = 0;
     p.augChoices.forEach((id, i) => { if (score(id) > score(p.augChoices[best])) best = i; });
     this.pickAugment(p, best);
+  }
+
+  // Fights with each combat choice against what opponents last fielded; economy picks
+  // compete with a flat score that shrinks as the game goes on.
+  aiTestAugments(p) {
+    this.aiArrange(p);
+    const foes = this.aiFoes(p, 14);
+    if (!foes.length || !boardCount(p)) return false;
+    const base = scoreBoard(this.fighter(p), foes, this.terrain);
+    let best = 0;
+    let bv = -Infinity;
+    p.augChoices.forEach((id, i) => {
+      let v = BOT_ECON.econAugment * Math.max(0, 1 - this.round / 24) + Math.random() * 0.02;
+      if (AUGMENTS[id].kind !== 'econ') {
+        p.augments.push(id);
+        v = scoreBoard(this.fighter(p), foes, this.terrain) - base;
+        p.augments.pop();
+      }
+      if (v > bv) { bv = v; best = i; }
+    });
+    this.pickAugment(p, best);
+    return true;
+  }
+
+  aiBonus(p) { return traitBonus(p.augments, ruleTraitBonus(this.rule)); }
+
+  // The line-up a bot is building towards: what it owns counts for more, and it only plans
+  // for costs its level can find.
+  aiPlan(p) {
+    const size = Math.min(MAX_LEVEL, Math.max(7, p.level + 1));
+    const odds = SHOP_ODDS[Math.min(MAX_LEVEL, p.level + 1)];
+    const owned = {};
+    for (const { unit } of allUnits(p)) owned[unit.key] = (owned[unit.key] || 0) + Math.pow(3, unit.star - 1);
+    const cands = Object.keys(UNITS).filter((k) => owned[k] || (!UNITS[k].mythic && odds[UNITS[k].cost - 1] >= 8 && this.pool[k] > 2))
+      .map((key) => {
+        const n = owned[key] || 0;
+        const c = UNITS[key].cost;
+        const base = c * (c <= 3 ? 3 : 2);
+        return { key, value: Math.max(base, n >= 9 ? 9 * c : 0) * (1 + BOT_ECON.planOwned * Math.min(1, n / 3)) };
+      });
+    return new Set(bestLineup(cands, size, this.aiBonus(p)).map((c) => c.key));
   }
 
   // Active traits for a player's team, including crests and the arena rule.
@@ -563,6 +617,7 @@ export class Game {
     this.round++;
     this.phase = 'planning';
     this.matches = [];
+    this.botWork = [];
     const augRound = AUGMENT_ROUNDS.includes(this.round);
     this.updateTerrain();
     for (const p of this.alivePlayers()) {
@@ -681,12 +736,15 @@ export class Game {
 
   startCombat() {
     if (this.phase !== 'planning') return;
+    this.runBotWork(this.aliveHumans().length ? BOT_TUNE.flushMs : Infinity);
+    this.botWork = [];
     for (const p of this.alivePlayers()) {
       // Anyone who ran out of time without choosing gets a random augment.
       if (p.augChoices.length) this.pickAugment(p, rand(p.augChoices.length));
       this.autoFill(p);
     }
     this.phase = 'combat';
+    for (const p of this.alivePlayers()) p.scouted = this.fighter(p);
     this.matches = this.makeMatches();
     // Every fight is resolved here, instantly. Viewers replay it from (teams, seed, augment effects).
     let longest = 0;
@@ -819,6 +877,7 @@ export class Game {
   update(dt) {
     if (this.phase === 'planning') {
       this.timer -= dt;
+      this.runBotWork(BOT_TUNE.frameMs);
       const humans = this.aliveHumans();
       if (this.timer <= 0 || (humans.length && humans.every((p) => p.ready))) this.startCombat();
     } else if (this.phase === 'combat') {
@@ -890,19 +949,20 @@ export class Game {
     // Fast 8 bots buy no early levels (beyond gold over the interest cap). At their spike the
     // whole bank goes on reaching level 8, and only then do they reroll.
     const fast8 = p.fast8 && !panic;
-    let targetLevel = r < 5 ? 0 : Math.min(MAX_LEVEL, Math.floor(1 + r / 3));
+    let targetLevel = r < 5 ? 0 : Math.min(MAX_LEVEL, Math.floor(r / BOT_ECON.levelPace));
     if (fast8) targetLevel = spike ? Math.max(8, targetLevel) : 0;
     const xpFloor = () => (fast8 && spike && p.level < 8 ? 0 : reserve);
 
     this.aiArrange(p);
+    const plan = r >= 5 ? this.aiPlan(p) : null;
     while (p.level < targetLevel && p.gold - XP_COST >= xpFloor() && this.buyXp(p));
     const spending = panic || (spike && (!fast8 || p.level >= 8));
-    this.aiShop(p, reserve);
+    this.aiShop(p, reserve, plan);
     const maxRolls = spending ? BOT_ECON.rolls : 0;
     // A free reroll (Bargain Hunter) never costs interest, so always use it.
     for (let rolls = 0; p.freeReroll || (rolls < maxRolls && p.gold - this.rerollCost() >= reserve); rolls++) {
       this.reroll(p);
-      this.aiShop(p, reserve);
+      this.aiShop(p, reserve, plan);
     }
     // Gold past the interest cap earns nothing, so turn it into levels.
     if (!panic) {
@@ -911,6 +971,57 @@ export class Game {
     }
     this.aiArrange(p);
     this.aiCleanBench(p);
+    this.botWork.push(this.aiTune(p));
+  }
+
+  // A player's team as a fight sees it.
+  fighter(p) {
+    const team = this.teamOf(p);
+    return { team, tiers: this.tiersFor(p, team), mods: this.modsFor(p) };
+  }
+
+  // The teams a bot might face this round: monsters, or the boards that players it hasn't
+  // met in this rotation fought with last round (so a bot never sees this turn's moves).
+  aiFoes(p, fights = BOT_TUNE.fights) {
+    const pve = isPveRound(this.round);
+    let foes;
+    if (pve) foes = [{ team: creepWave(this.round), tiers: null, mods: null }];
+    else {
+      const others = this.alivePlayers().filter((q) => q !== p && q.scouted && q.scouted.team.length);
+      const due = others.filter((q) => !this.cycleMet.has(pairKey(p.id, q.id)));
+      foes = (due.length ? due : others).map((q) => q.scouted);
+    }
+    if (!foes.length) return [];
+    shuffle(foes);
+    return Array.from({ length: fights }, (_, i) => ({
+      ...foes[i % foes.length], seed: randomSeed(), flip: !pve && Math.random() < 0.5,
+    }));
+  }
+
+  // Tries small changes to a bot's board and keeps those that fight better. Yields between
+  // tries so the work can be spread over frames.
+  * aiTune(p) {
+    const foes = this.aiFoes(p);
+    if (!foes.length || !boardCount(p)) return;
+    let best = scoreBoard(this.fighter(p), foes, this.terrain);
+    for (let n = 0; n < BOT_TUNE.tries; n++) {
+      yield;
+      if (!p.alive || p.isHuman) return;
+      const undo = randomChange(p.board, p.bench, rand);
+      if (!undo) continue;
+      const score = scoreBoard(this.fighter(p), foes, this.terrain);
+      if (score > best) best = score;
+      else undo();
+    }
+  }
+
+  // Runs queued bot work for up to `ms`; bots take turns so each gets a fair share.
+  runBotWork(ms) {
+    const end = performance.now() + ms;
+    while (this.botWork.length && performance.now() < end) {
+      const work = this.botWork.shift();
+      if (!work.next().done) this.botWork.push(work);
+    }
   }
 
   // From round 8, sell cheap bench units that aren't going anywhere: a 1★ 1- or 2-cost
@@ -925,7 +1036,20 @@ export class Game {
     });
   }
 
-  aiShop(p, reserve) {
+  // From round 5: buy for the plan, for star-ups of units worth fielding, or to fill the board.
+  aiWant(p, key, plan) {
+    const d = UNITS[key];
+    const owned = allUnits(p).map((l) => l.unit);
+    if (d.mythic || owned.length < p.level + 1) return true;
+    const mine = owned.filter((u) => u.key === key);
+    const ones = mine.filter((u) => u.star === 1).length;
+    if (ones === 2) return true; // makes a 2★ now
+    if (plan.has(key)) return true;
+    if (boardUnits(p).some((b) => b.unit.key === key)) return d.cost >= 2 || this.round < 10;
+    return mine.length > 0 && this.round < 10;
+  }
+
+  aiShop(p, reserve, plan = null) {
     for (let i = 0; i < p.shop.length; i++) {
       const key = p.shop[i];
       if (!key) continue;
@@ -937,10 +1061,10 @@ export class Game {
       // From level 7, 4- and 5-cost units are worth picking up on sight (A/B: placement 4.24 vs 4.76).
       const carry = !d.mythic && d.cost >= 4 && p.level >= 7;
       const want = d.mythic || carry || copies > 0 || owned.length < p.level + 2 || (traitScore >= 3 && owned.length < p.level + 5);
-      if (!want) continue;
+      if (plan ? !this.aiWant(p, key, plan) : !want) continue;
       // From round 10, only buy a 1-cost if it completes a star-up right away, so bots don't
       // sit on the cheap pool once they've moved on to pricier units.
-      if (d.cost === 1 && this.round >= 10 && findCopies(p, key, 1, true).length < 2) continue;
+      if (d.cost === 1 && !(plan && plan.has(key)) && this.round >= 10 && findCopies(p, key, 1, true).length < 2) continue;
       const floor = d.mythic ? 0 : copies > 0 || carry ? reserve * BOT_ECON.pairDip : reserve; // always grab a mythic
       if (p.gold - d.cost < floor) continue;
       if (!this.canBuy(p, key)) {
@@ -975,34 +1099,12 @@ export class Game {
     }
   }
 
-  // Picks the board one unit at a time: each step adds the unit with the best raw power plus
-  // trait gain, given what's already chosen. Traits count each unit type once, so a second
-  // copy adds power only (and a little less, to favour variety); completing a trait tier
-  // earns a bonus. Beat the old sort-by-value picker in A/B bot games (placement 4.37 vs 4.63).
+  // The strongest line-up it can field by unit power and traits (crests and the arena rule
+  // included). aiTune then refines it with simulated fights.
   aiPickBoard(p, units) {
-    const chosen = [];
-    const left = units.slice();
-    while (chosen.length < p.level && left.length) {
-      const counts = countTraits(chosen);
-      const keys = new Set(chosen.map((u) => u.key));
-      let best = 0;
-      let bv = -Infinity;
-      left.forEach((u, i) => {
-        let v = UNITS[u.key].cost * Math.pow(3, u.star - 1);
-        if (keys.has(u.key)) v *= 0.8;
-        else {
-          for (const t of UNITS[u.key].traits) {
-            const c = counts[t] || 0;
-            v += 0.4 * c;
-            const next = traitTier(t, c + 1);
-            if (next > traitTier(t, c)) v += 2 * (1 + next);
-          }
-        }
-        if (v > bv) { bv = v; best = i; }
-      });
-      chosen.push(left.splice(best, 1)[0]);
-    }
-    return { onBoard: chosen, rest: left };
+    const cands = units.map((u) => ({ u, key: u.key, value: UNITS[u.key].cost * Math.pow(3, u.star - 1) }));
+    const onBoard = bestLineup(cands, p.level, this.aiBonus(p)).map((c) => c.u);
+    return { onBoard, rest: units.filter((u) => !onBoard.includes(u)) };
   }
 
   aiArrange(p) {

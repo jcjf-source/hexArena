@@ -1,7 +1,10 @@
 // Headless smoke test: plays full 8-bot games using the real game logic.
 // Usage: node tools/simulate.js [games]
-import { Game } from '../js/game.js';
+import { Game, BOT_TUNE } from '../js/game.js';
 import { UNITS } from '../js/data.js';
+
+BOT_TUNE.tries = 5; // lighter than real play, to keep this quick
+BOT_TUNE.fights = 4;
 
 const games = Number(process.argv[2] || 20);
 const roundsPlayed = [];
