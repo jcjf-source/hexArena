@@ -42,7 +42,7 @@ Limits: there is no relay (TURN) server, so some strict networks (certain workpl
 
 - **Rounds:** each round has a 30s planning phase followed by automatic combat. Rounds 1–3 and every 6th round from round 9 are PvE monster rounds that drop loot.
 - **Economy:** 5 gold per round, +1 interest per 10 gold held (max 5), +1–3 for win or loss streaks, +1 for a PvP win. Reroll costs 2 and 4 XP costs 4.
-- **Bots:** they bank gold for interest early, trading some HP for it, then spend the bank around rounds 16–18 (or when nearly dead). About a third play "Fast 8": no early levels, then a rush to level 8. Tune this with `BOT_ECON` in `js/game.js`.
+- **Bots:** they bank gold for interest early, trading some HP for it, then spend the bank around rounds 16–18 (or when nearly dead). About a third play "Fast 8": no early levels, then a rush to level 8. They shop for a planned line-up, and test augments, line-ups and positions in simulated fights against the boards opponents fielded last round (never your current moves). Tune this with `BOT_ECON` and `BOT_TUNE` in `js/game.js`; fewer `tries` makes them easier.
 - **Levels:** your level is your board size (max 9). Higher levels improve shop odds for expensive units.
 - **Star ups:** three copies of a unit combine into a 2★, and three 2★ into a 3★.
 - **Traits:** 5 origins (Ember, Tide, Grove, Storm, Void) and 5 classes (Guardian, Striker, Ranger, Mystic, Arcanist), each with 2/4(/6) breakpoints.
@@ -68,6 +68,7 @@ js/rules.js         arena rules (one per game)
 js/terrain.js       terrain tile types and layout generation
 js/audio.js         synthesised sound effects and mute setting
 js/game.js          rounds, economy, shop/pool, matchmaking, bot AI, per-player snapshots
+js/bottune.js       bot line-up planning and board scoring
 js/session.js       host session (runs the game) and client session (mirrors it)
 js/net.js           PeerJS loading, room codes, connect helpers
 js/menu.js          title screen and online lobby

@@ -2,7 +2,7 @@
 // run headless (bot vs bot) or be visualised by the renderer via `events`.
 
 import { UNITS, CREEPS, TRAITS, STAR_MULT } from './data.js';
-import { COLS, hexDist, neighbors, cellKey } from './hex.js';
+import { COLS, ROWS, hexDist, neighbors, cellKey } from './hex.js';
 
 export const MAX_TIME = 40; // seconds before a fight is declared a draw
 export const STEP = 1 / 30;
@@ -271,19 +271,21 @@ export class Combat {
   moveToward(u, target) {
     // BFS through free hexes for the closest cell within range of the target.
     const startKey = cellKey(u.col, u.row);
-    const visited = new Set([startKey]);
-    const queue = [[u.col, u.row, null]];
+    const visited = new Uint8Array(COLS * ROWS);
+    visited[startKey] = 1;
+    const queue = [[u.col, u.row]];
+    const firsts = [null]; // the first hex on the path to each queued cell
     let step = null;
-    while (queue.length && !step) {
-      const [c, r, first] = queue.shift();
-      for (const [nc, nr] of neighbors(c, r)) {
-        const k = cellKey(nc, nr);
-        if (visited.has(k)) continue;
-        visited.add(k);
+    for (let i = 0; i < queue.length && !step; i++) {
+      for (const n of neighbors(queue[i][0], queue[i][1])) {
+        const k = cellKey(n[0], n[1]);
+        if (visited[k]) continue;
+        visited[k] = 1;
         if (this.grid.has(k)) continue;
-        const f = first || [nc, nr];
-        if (hexDist(nc, nr, target.col, target.row) <= u.range) { step = f; break; }
-        queue.push([nc, nr, f]);
+        const f = firsts[i] || n;
+        if (hexDist(n[0], n[1], target.col, target.row) <= u.range) { step = f; break; }
+        queue.push(n);
+        firsts.push(f);
       }
     }
     if (!step) {
