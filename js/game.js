@@ -25,6 +25,19 @@ const PLANNING_TIME = 30;
 const POST_COMBAT = 1.2;
 const RESULTS_TIME = 2.5;
 
+// Bot economy (see aiTurn). Tuned in bot A/B games: one bot playing this way won 53% of games
+// against seven of the old bots (even is 12.5%).
+const BOT_ECON = {
+  bankFrom: 4,       // start protecting interest from this round
+  spikeRound: 16,    // spend the bank from this round, plus 0 to spikeSpread - 1 per bot (earlier is much worse)
+  spikeSpread: 3,
+  lateReserve: 20,   // gold kept for interest after the spike
+  panicHp: 20,       // at or below this HP, spend everything
+  pairDip: 0.85,     // copies of owned units may dip to this share of the reserve
+  rolls: 15,         // most rerolls per turn while spending
+  fast8Chance: 1 / 3, // share of bots that skip early levels, then rush level 8 at their spike
+};
+
 const BOT_NAMES = ['Ember Bot', 'Tidal Bot', 'Grove Bot', 'Storm Bot', 'Void Bot', 'Iron Bot', 'Arcane Bot', 'Rune Bot'];
 
 let UID = 1;
@@ -149,6 +162,8 @@ function newPlayer(id, name, isHuman) {
     shop: [], locked: false, ready: false,
     streak: 0, alive: true, placement: 0,
     augments: [], augChoices: [], freeReroll: false,
+    spikeRound: BOT_ECON.spikeRound + rand(BOT_ECON.spikeSpread), // this and fast8 are only used while a bot plays this seat
+    fast8: Math.random() < BOT_ECON.fast8Chance,
   };
 }
 
@@ -533,9 +548,12 @@ export class Game {
     this.banner(p, '🦅 The Crimson Phoenix answers your call!', 'star');
   }
 
+  interestCap(p) {
+    return ruleEcon(this.rule, 'interestCap', 5) + (has(p.augments, 'richer') ? 2 : 0);
+  }
+
   income(p) {
-    const cap = ruleEcon(this.rule, 'interestCap', 5) + (has(p.augments, 'richer') ? 2 : 0);
-    const interest = Math.min(cap, Math.floor(p.gold / 10));
+    const interest = Math.min(this.interestCap(p), Math.floor(p.gold / 10));
     const s = Math.abs(p.streak);
     const streak = s >= 5 ? 3 : s >= 4 ? 2 : s >= 2 ? 1 : 0;
     return 5 + interest + streak + (has(p.augments, 'salary') ? 2 : 0) + ruleEcon(this.rule, 'goldBonus', 0);
@@ -854,21 +872,43 @@ export class Game {
   }
 
   // ------------------------------------------------------------ bots
+  // Gold a bot won't spend below this turn. Like a strong human player, bots trade some early
+  // HP for interest: they never drop below the interest tier they've reached until their spike
+  // round, then spend the bank at once on levels and rerolls. Near death they spend everything.
+  aiReserve(p) {
+    const r = this.round;
+    if (p.hp <= BOT_ECON.panicHp || r < BOT_ECON.bankFrom) return 0;
+    if (r >= p.spikeRound) return BOT_ECON.lateReserve;
+    return 10 * Math.min(this.interestCap(p), Math.floor(p.gold / 10));
+  }
+
   aiTurn(p) {
     const r = this.round;
-    const targetLevel = r < 5 ? 0 : Math.min(MAX_LEVEL, Math.floor(2 + r / 3));
-    let reserve = r < 6 ? 0 : r < 20 ? Math.min(50, 10 * Math.floor(r / 4)) : 0;
-    if (p.hp < 35) reserve = 0;
+    const reserve = this.aiReserve(p);
+    const panic = p.hp <= BOT_ECON.panicHp;
+    const spike = r >= p.spikeRound;
+    // Fast 8 bots buy no early levels (beyond gold over the interest cap). At their spike the
+    // whole bank goes on reaching level 8, and only then do they reroll.
+    const fast8 = p.fast8 && !panic;
+    let targetLevel = r < 5 ? 0 : Math.min(MAX_LEVEL, Math.floor(1 + r / 3));
+    if (fast8) targetLevel = spike ? Math.max(8, targetLevel) : 0;
+    const xpFloor = () => (fast8 && spike && p.level < 8 ? 0 : reserve);
 
     this.aiArrange(p);
-    while (p.level < targetLevel && p.gold >= XP_COST && p.gold - XP_COST >= reserve * 0.5) this.buyXp(p);
+    while (p.level < targetLevel && p.gold - XP_COST >= xpFloor() && this.buyXp(p));
+    const spending = panic || (spike && (!fast8 || p.level >= 8));
     this.aiShop(p, reserve);
-    const maxRolls = r < 6 ? 0 : p.hp < 40 ? 12 : r >= 18 ? 8 : 2;
-    for (let rolls = 0; rolls < maxRolls && p.gold - this.rerollCost() >= reserve; rolls++) {
+    const maxRolls = spending ? BOT_ECON.rolls : 0;
+    // A free reroll (Bargain Hunter) never costs interest, so always use it.
+    for (let rolls = 0; p.freeReroll || (rolls < maxRolls && p.gold - this.rerollCost() >= reserve); rolls++) {
       this.reroll(p);
       this.aiShop(p, reserve);
     }
-    if (p.gold - XP_COST >= reserve + 10 && p.level < MAX_LEVEL) this.buyXp(p);
+    // Gold past the interest cap earns nothing, so turn it into levels.
+    if (!panic) {
+      const full = 10 * this.interestCap(p);
+      while (p.gold - XP_COST >= full && this.buyXp(p));
+    }
     this.aiArrange(p);
     this.aiCleanBench(p);
   }
@@ -901,7 +941,7 @@ export class Game {
       // From round 10, only buy a 1-cost if it completes a star-up right away, so bots don't
       // sit on the cheap pool once they've moved on to pricier units.
       if (d.cost === 1 && this.round >= 10 && findCopies(p, key, 1, true).length < 2) continue;
-      const floor = d.mythic ? 0 : copies > 0 || carry ? reserve * 0.6 : reserve; // always grab a mythic
+      const floor = d.mythic ? 0 : copies > 0 || carry ? reserve * BOT_ECON.pairDip : reserve; // always grab a mythic
       if (p.gold - d.cost < floor) continue;
       if (!this.canBuy(p, key)) {
         this.aiTrimBench(p, 1);
