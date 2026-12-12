@@ -116,7 +116,9 @@ export class UI {
     this.liveInfo = null;
     this.bannerTimer = 0;
     this.spectating = false;
+    this.meter = { metric: 'dmg', side: 'mine', acc: 0, shown: null };
     this.bindStatic();
+    this.bindMeter();
     this.bindCanvas();
   }
 
@@ -134,6 +136,10 @@ export class UI {
     this.prevStats = null;
     this.prevSound = null;
     this.lastShop = null;
+    this.meter.shown = null;
+    this.meter.rendered = null;
+    $('meterWhen').textContent = '';
+    $('meter').innerHTML = '<div class="muted">Stats appear once a fight starts.</div>';
     session.onView = () => this.refresh();
     session.onBanner = (text, kind) => this.banner(text, kind);
     $('speedBtn').disabled = !session.isHost;
@@ -319,6 +325,47 @@ export class UI {
     this.bannerTimer = 2.2;
   }
 
+  bindMeter() {
+    const pick = (box, attr) => $(box).addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      this.meter[attr] = b.dataset[attr];
+      for (const x of $(box).children) x.classList.toggle('on', x === b);
+      this.renderMeter(true);
+    });
+    pick('meterMetric', 'metric');
+    pick('meterSide', 'side');
+  }
+
+  // Damage meter for the fight being watched. Stays up (as "last round") through planning.
+  renderMeter(force = false) {
+    const rp = this.replay;
+    if (rp) this.meter.shown = { combat: rp.combat, flip: rp.flip, round: rp.round };
+    const shown = this.meter.shown;
+    if (!shown) return;
+    const live = !!rp && this.v && this.v.phase === 'combat';
+    $('meterWhen').textContent = rp ? `round ${shown.round}` : `last round (${shown.round})`;
+    if (!force && !live && this.meter.rendered === shown) return; // nothing changes after the fight
+    this.meter.rendered = live ? null : shown;
+    const { metric, side } = this.meter;
+    const mine = shown.flip ? 'B' : 'A';
+    const units = shown.combat.units.filter((u) => (side === 'mine') === (u.side === mine));
+    units.sort((a, b) => b.stats[metric] - a.stats[metric]);
+    const top = Math.max(1, ...units.map((u) => u.stats[metric]));
+    const total = units.reduce((s, u) => s + u.stats[metric], 0);
+    const cls = { dmg: 'dmg', heal: 'heal', taken: 'taken' }[metric];
+    $('meter').innerHTML = units.map((u) => {
+      const v = u.stats[metric];
+      const pct = total ? Math.round((v / total) * 100) : 0;
+      const stars = u.def.traits.length && !u.def.mythic ? ` <span class="stars s${u.star}">${'★'.repeat(u.star)}</span>` : '';
+      return `<div class="mt ${u.alive ? '' : 'dead'}" title="${u.def.name}: ${Math.round(v)} (${pct}%)">
+        <div class="mt-name"><span class="mt-icon">${u.def.icon}</span>${u.def.name}${stars}</div>
+        <div class="mt-val">${Math.round(v)}</div>
+        <div class="mt-bar ${cls}"><div style="width:${(v / top) * 100}%"></div></div>
+      </div>`;
+    }).join('') + `<div class="mt-total muted">Total ${Math.round(total)}</div>`;
+  }
+
   // Called every frame: cheap updates only.
   tick(dt) {
     const v = this.v;
@@ -340,6 +387,8 @@ export class UI {
       const u = this.liveInfo;
       $('info').innerHTML = unitInfoHTML(u.key, u.star, u);
     }
+    this.meter.acc -= dt;
+    if (this.meter.acc <= 0) { this.meter.acc = 0.25; this.renderMeter(); }
   }
 
   refresh() {

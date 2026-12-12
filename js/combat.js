@@ -89,6 +89,8 @@ function makeUnit(u, side, col, row, tiers, rng) {
     ap: 100, crit: 0.1, critDmg: 1.5, dmgAmp: 1, regen: 0, doubleChance: 0,
     shield: 0, shieldTime: 0, stun: 0, cd: 0.15 + rng() * 0.35,
     target: null, alive: true, ability: def.ability, dealt: 0,
+    // Fight stats for the damage meter: damage dealt (incl. into shields), healing done, damage taken.
+    stats: { dmg: 0, heal: 0, taken: 0 },
     rebirth: def.passive?.type === 'rebirth' ? def.passive : null, reborn: false,
   };
   const has = (t) => def.traits.includes(t) && tiers[t] !== undefined;
@@ -231,13 +233,13 @@ export class Combat {
 
   updateUnit(u, dt) {
     const tile = this.terrain.size ? this.tileOf(u) : undefined;
-    if (tile === 'spring' && u.hp < u.maxHp) u.hp = Math.min(u.maxHp, u.hp + u.maxHp * SPRING_HEAL * dt);
+    if (tile === 'spring') this.restore(u, u, u.maxHp * SPRING_HEAL * dt);
     if (tile === 'well' && u.maxMana > 0) u.mana = Math.min(u.maxMana, u.mana + WELL_MANA * dt);
     if (u.shieldTime > 0) {
       u.shieldTime -= dt;
       if (u.shieldTime <= 0) u.shield = 0;
     }
-    if (u.regen > 0 && u.hp < u.maxHp) u.hp = Math.min(u.maxHp, u.hp + u.maxHp * u.regen * dt);
+    if (u.regen > 0) this.restore(u, u, u.maxHp * u.regen * dt);
 
     if (u.moving) {
       u.moveT += dt / MOVE_TIME;
@@ -322,14 +324,18 @@ export class Combat {
     let dealt = pre * 100 / (100 + Math.max(0, resist));
     if (this.terrain.size && this.tileOf(t) === 'cover') dealt *= 1 - COVER_REDUCTION;
     if (t.maxMana > 0) t.mana = Math.min(t.maxMana, t.mana + Math.min(pre * 0.05, 12));
+    let absorbed = 0;
     if (t.shield > 0) {
-      const ab = Math.min(t.shield, dealt);
-      t.shield -= ab;
-      dealt -= ab;
+      absorbed = Math.min(t.shield, dealt);
+      t.shield -= absorbed;
+      dealt -= absorbed;
     }
+    const landed = absorbed + Math.min(dealt, Math.max(0, t.hp)); // overkill doesn't count
+    src.stats.dmg += landed;
+    t.stats.taken += landed;
     t.hp -= dealt;
     src.dealt += dealt;
-    if (src.lifesteal && src.alive) src.hp = Math.min(src.maxHp, src.hp + dealt * src.lifesteal);
+    if (src.lifesteal && src.alive) this.restore(src, src, dealt * src.lifesteal);
     this.emit({ type: 'dmg', unit: t.id, amount: Math.round(dealt), crit, kind });
     if (t.hp <= 0 && t.rebirth && !t.reborn) {
       this.rebirth(t);
@@ -360,10 +366,17 @@ export class Combat {
     this.damage(u, t, crit ? amount * u.critDmg : amount, kind, crit);
   }
 
-  heal(u, amount) {
-    if (!u || !u.alive) return;
-    const real = Math.min(amount, u.maxHp - u.hp);
+  // Restores HP to u, credited to src's healing done. Returns the HP actually restored.
+  restore(src, u, amount) {
+    const real = Math.max(0, Math.min(amount, u.maxHp - u.hp));
     u.hp += real;
+    src.stats.heal += real;
+    return real;
+  }
+
+  heal(src, u, amount) {
+    if (!u || !u.alive) return;
+    const real = this.restore(src, u, amount);
     this.emit({ type: 'heal', unit: u.id, amount: Math.round(real) });
   }
 
@@ -452,11 +465,11 @@ export class Combat {
       }
       case 'heal': {
         const tg = minBy(this.alliesOf(u), (a) => a.hp / a.maxHp);
-        this.heal(tg, V(ab.amount) * ap);
+        this.heal(u, tg, V(ab.amount) * ap);
         break;
       }
       case 'teamheal':
-        for (const a of this.alliesOf(u)) this.heal(a, V(ab.amount) * ap);
+        for (const a of this.alliesOf(u)) this.heal(u, a, V(ab.amount) * ap);
         break;
       case 'dash': {
         const tg = minBy(enemies, (e) => e.hp);
