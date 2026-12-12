@@ -273,6 +273,25 @@ aside h3:not(:first-child) { margin-top: 14px; }
 .lp-bar.low div { background: linear-gradient(90deg, #b8322f, #ff7a6a); }
 .lp-hp { grid-row: 1 / 3; grid-column: 2; align-self: center; text-align: right; font-family: var(--display); font-weight: 700; font-size: 15px; }
 
+/* ---------- combat stats meter ---------- */
+.meter-when { margin-left: auto; font-size: 10px; letter-spacing: .5px; color: var(--muted); text-transform: none; font-weight: 600; }
+.meter-tabs { display: flex; gap: 3px; margin-bottom: 4px; }
+.meter-tabs button { flex: 1; padding: 3px 0; font-size: 11px; }
+.meter-tabs.small button { font-size: 10px; padding: 2px 0; }
+.meter-tabs button.on { border-color: var(--accent); color: #fff; background: linear-gradient(180deg, #24466e, #1a3150); }
+.mt { display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto 4px; gap: 1px 6px; padding: 2px 2px 3px; }
+.mt.dead { opacity: .5; }
+.mt-name { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mt-name .stars { font-size: 9px; }
+.mt-icon { font-family: var(--emoji); margin-right: 4px; }
+.mt-val { font-family: var(--display); font-weight: 600; font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
+.mt-bar { grid-column: 1 / 3; background: rgba(0, 0, 0, .45); border-radius: 2px; overflow: hidden; }
+.mt-bar div { height: 100%; border-radius: 2px; }
+.mt-bar.dmg div { background: linear-gradient(90deg, #c2412f, #ff8a5c); }
+.mt-bar.heal div { background: linear-gradient(90deg, #2fb862, #7fe39a); }
+.mt-bar.taken div { background: linear-gradient(90deg, #3c6fd0, #7fb4ff); }
+.mt-total { text-align: right; font-size: 11px; margin-top: 2px; }
+
 /* ---------- info ---------- */
 /* Fixed height (tallest unit info is ~226px) so hovering never shifts the layout. */
 #info { height: 236px; overflow-y: auto; }

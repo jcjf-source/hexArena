@@ -47,6 +47,17 @@
         <div id="lobby"></div>
         <h3>Info</h3>
         <div id="info"><div class="muted">Hover a unit or shop card to see its stats.</div></div>
+        <h3>Combat stats <span id="meterWhen" class="meter-when"></span></h3>
+        <div class="meter-tabs" id="meterMetric">
+          <button data-metric="dmg" class="on" title="Damage dealt to enemies (overkill not counted)">Damage</button>
+          <button data-metric="heal" title="HP restored by abilities, lifesteal, regeneration and springs">Healing</button>
+          <button data-metric="taken" title="Damage received, including damage soaked by shields">Taken</button>
+        </div>
+        <div class="meter-tabs small" id="meterSide">
+          <button data-side="mine" class="on">My units</button>
+          <button data-side="theirs">Opponent</button>
+        </div>
+        <div id="meter"><div class="muted">Stats appear once a fight starts.</div></div>
       </aside>
     </main>
 
