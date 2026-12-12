@@ -922,11 +922,18 @@ export class Game {
         streak: me.streak, alive: me.alive, placement: me.placement,
         augments: me.augments, augChoices: me.augChoices, freeReroll: me.freeReroll,
       },
+      // Everyone's live board, bench, gold and streak are public so players can scout each other.
       players: this.players.map((p) => ({
         id: p.id, name: p.name, hp: p.hp, level: p.level, alive: p.alive,
         placement: p.placement, isHuman: p.isHuman, ready: p.ready, augments: p.augments,
+        board: p.board, bench: p.bench, gold: p.gold, streak: p.streak,
       })),
       match,
+      // Every fight this round, so a scout can replay anyone's fight (see main.js syncReplay).
+      fights: this.phase === 'combat' || this.phase === 'results' ? this.matches.map((f) => ({
+        aId: f.a.id, bId: f.b ? f.b.id : -1, ghost: !!f.ghost, pve: !!f.pve,
+        teamA: f.teamA, teamB: f.teamB, opts: f.opts,
+      })) : [],
     });
   }
 

@@ -88,7 +88,7 @@ function traitEffect(key, tier) {
 }
 
 // Info panel content for a trait: every tier, and every unit that has it.
-function traitInfoHTML(key, count, ownedKeys) {
+function traitInfoHTML(key, count, ownedKeys, whose = 'your') {
   const t = TRAITS[key];
   const tier = traitTier(key, count);
   const tiers = t.breakpoints.map((b, i) => `
@@ -98,7 +98,7 @@ function traitInfoHTML(key, count, ownedKeys) {
     .sort((a, b) => UNITS[a].cost - UNITS[b].cost)
     .map((k) => `<span class="tunit ${ownedKeys.has(k) ? 'owned' : ''}" style="border-color:${COST_COLORS[UNITS[k].cost]}"
       title="${UNITS[k].name} (${UNITS[k].cost}g)">${UNITS[k].icon} ${UNITS[k].name}</span>`).join('');
-  const status = count ? `${count} unique on your board` : 'None on your board';
+  const status = count ? `${count} unique on ${whose} board` : `None on ${whose} board`;
   return `
     <div class="info-head"><span class="info-icon">${t.icon}</span>
       <div><div class="info-name">${t.name}</div><div class="muted">${status}</div></div></div>
@@ -116,6 +116,7 @@ export class UI {
     this.liveInfo = null;
     this.bannerTimer = 0;
     this.spectating = false;
+    this.scoutId = null; // id of the player being scouted, or null for my own board
     this.meter = { metric: 'dmg', side: 'mine', acc: 0, shown: null };
     this.bindStatic();
     this.bindMeter();
@@ -124,8 +125,28 @@ export class UI {
 
   get v() { return this.session ? this.session.view : null; }
 
-  // The power a mythic of mine would fight at this round (same formula as game.teamOf).
-  mythicPower() { return this.v ? mythicScale(this.v.round, this.v.me.level) : 1; }
+  // The player whose board is on screen: me, or the player I'm scouting (from view.players).
+  get subject() {
+    const v = this.v;
+    if (!v) return null;
+    return (this.scoutId !== null && v.players.find((p) => p.id === this.scoutId)) || v.me;
+  }
+
+  get scouting() { return !!this.v && this.subject !== this.v.me; }
+
+  // Look at another player's board and fight (null or my own id: back to my board).
+  scout(id) {
+    const v = this.v;
+    this.scoutId = id === null || !v || id === v.pid ? null : id;
+    this.hoverLoc = null;
+    this.liveInfo = null;
+    if (this.r.drag) { this.r.drag = null; document.body.classList.remove('dragging'); }
+    if (v) this.refresh();
+    this.renderMeter(true);
+  }
+
+  // The power a mythic on the shown board would fight at this round (same formula as game.teamOf).
+  mythicPower() { return this.v ? mythicScale(this.v.round, this.subject.level) : 1; }
   get locked() { return !this.v || this.v.phase !== 'planning'; }
 
   act(a) { if (this.session && this.v && this.v.me.alive) this.session.act(a); }
@@ -133,6 +154,7 @@ export class UI {
   setSession(session) {
     this.session = session;
     this.spectating = false;
+    this.scoutId = null;
     this.prevStats = null;
     this.prevSound = null;
     this.lastShop = null;
@@ -186,10 +208,12 @@ export class UI {
     $('traits').addEventListener('mouseover', (e) => {
       const row = e.target.closest('.trait');
       if (!row || !this.v) return;
-      const board = boardUnits(this.v.me).map((b) => b.unit);
-      const owned = new Set(allUnits(this.v.me).map((l) => l.unit.key));
-      const counts = countTraits(board, traitBonus(this.v.me.augments));
-      this.showInfo(traitInfoHTML(row.dataset.trait, counts[row.dataset.trait] || 0, owned));
+      const p = this.subject;
+      const board = boardUnits(p).map((b) => b.unit);
+      const owned = new Set(allUnits(p).map((l) => l.unit.key));
+      const counts = countTraits(board, traitBonus(p.augments, ruleTraitBonus(this.v.rule)));
+      const whose = this.scouting ? `${esc(p.name)}'s` : 'your';
+      this.showInfo(traitInfoHTML(row.dataset.trait, counts[row.dataset.trait] || 0, owned, whose));
     });
     $('augList').addEventListener('mouseover', (e) => {
       const chip = e.target.closest('[data-aug]');
@@ -209,13 +233,21 @@ export class UI {
       return `<div class="tref"><span class="ticon">${t.icon}</span><b>${t.name}</b>
         <span class="muted">(${t.breakpoints.join(' / ')})</span> ${traitEffect(k, -1)}</div>`;
     }).join('');
+    $('lobby').addEventListener('click', (e) => {
+      const row = e.target.closest('.lp');
+      if (!row || !this.v) return;
+      const id = Number(row.dataset.pid);
+      this.scout(id === this.scoutId ? null : id);
+    });
+    $('scoutBar').addEventListener('click', (e) => { if (e.target.closest('button')) this.scout(null); });
     $('helpBtn').onclick = () => $('help').classList.toggle('hidden');
     $('helpClose').onclick = () => $('help').classList.add('hidden');
 
     window.addEventListener('keydown', (e) => {
       if (!this.v || e.target.tagName === 'INPUT') return;
       const k = e.key.toLowerCase();
-      if (k === 'd') this.act({ type: 'reroll' });
+      if (k === 'escape' && this.scoutId !== null) this.scout(null);
+      else if (k === 'd') this.act({ type: 'reroll' });
       else if (k === 'f') this.act({ type: 'xp' });
       else if (k === 'e' && this.hoverLoc) this.act({ type: 'sell', loc: this.hoverLoc });
       else if (k === ' ') { e.preventDefault(); this.toggleReady(); }
@@ -242,7 +274,7 @@ export class UI {
     cv.addEventListener('contextmenu', (e) => e.preventDefault());
     cv.addEventListener('pointerdown', (e) => {
       const v = this.v;
-      if (!v || v.phase === 'gameover' || !v.me.alive) return;
+      if (!v || v.phase === 'gameover' || !v.me.alive || this.scouting) return;
       const pt = this.r.toLocal(e.clientX, e.clientY);
       const loc = this.locFromPick(this.r.pick(pt.x, pt.y));
       if (!loc) return;
@@ -296,9 +328,9 @@ export class UI {
       return;
     }
     const loc = this.locFromPick(pk);
-    const u = loc && getAt(v.me, loc);
+    const u = loc && getAt(this.subject, loc);
     if (u) {
-      this.hoverLoc = loc;
+      if (!this.scouting) this.hoverLoc = loc; // only my own units can be sold with E
       this.showInfo(unitInfoHTML(u.key, u.star, null, this.mythicPower()));
     } else this.showTerrainAt(pk);
   }
@@ -340,7 +372,8 @@ export class UI {
   // Damage meter for the fight being watched. Stays up (as "last round") through planning.
   renderMeter(force = false) {
     const rp = this.replay;
-    if (rp) this.meter.shown = { combat: rp.combat, flip: rp.flip, round: rp.round };
+    // who: the scouted player's name if this is their fight, else null (my own fight).
+    if (rp) this.meter.shown = { combat: rp.combat, flip: rp.flip, round: rp.round, who: this.scouting ? this.subject.name : null };
     const shown = this.meter.shown;
     if (!shown) return;
     const live = !!rp && this.v && this.v.phase === 'combat';
@@ -348,6 +381,9 @@ export class UI {
     if (!force && !live && this.meter.rendered === shown) return; // nothing changes after the fight
     this.meter.rendered = live ? null : shown;
     const { metric, side } = this.meter;
+    const [mineBtn, theirsBtn] = $('meterSide').children;
+    mineBtn.textContent = shown.who || 'My units';
+    theirsBtn.textContent = 'Opponent';
     const mine = shown.flip ? 'B' : 'A';
     const units = shown.combat.units.filter((u) => (side === 'mine') === (u.side === mine));
     units.sort((a, b) => b.stats[metric] - a.stats[metric]);
@@ -402,6 +438,15 @@ export class UI {
     if (v.phase !== 'planning' && v.match) {
       opp = v.match.pve ? 'vs Monsters' : `vs ${v.match.oppName}${v.match.ghost ? ' (ghost)' : ''}`;
     }
+    if (this.scouting && v.phase !== 'planning' && v.fights) {
+      const id = this.subject.id;
+      const f = v.fights.find((x) => x.aId === id || (x.bId === id && !x.ghost));
+      if (f) {
+        const oid = f.aId === id ? f.bId : f.aId;
+        const oname = f.pve ? 'Monsters' : v.players.find((q) => q.id === oid)?.name;
+        opp = `· watching ${this.subject.name} vs ${oname}${f.ghost && f.aId === id ? ' (ghost)' : ''}`;
+      } else opp = `· ${this.subject.name} isn't fighting`;
+    }
     $('opponent').textContent = opp;
     const ready = $('readyBtn');
     const solo = !this.session.multiplayer;
@@ -438,7 +483,21 @@ export class UI {
     this.renderAugPick();
     this.renderTraits();
     this.renderLobby();
+    this.renderScoutBar();
     this.renderOverlay();
+  }
+
+  // "Scouting Bot 3" bar over the board, with their level, gold and streak.
+  renderScoutBar() {
+    const bar = $('scoutBar');
+    const p = this.subject;
+    if (!this.scouting) { bar.classList.add('hidden'); return; }
+    const streak = Math.abs(p.streak) >= 2 ? (p.streak > 0 ? ` · 🔥${p.streak}` : ` · ❄️${-p.streak}`) : '';
+    const state = p.alive ? `Lv ${p.level} · 💰 ${p.gold} · ❤️ ${Math.max(0, p.hp)}${streak}` : `Out (#${p.placement})`;
+    bar.innerHTML = `👁️ Scouting <span class="sb-name">${esc(p.name)}</span>
+      <span class="sb-stats">${state}</span>
+      <button title="Back to my board (Esc)">${this.v.me.alive ? 'My board' : 'Stop'} ✖</button>`;
+    bar.classList.remove('hidden');
   }
 
   // Work out what just happened from the snapshot change and play a sound for it.
@@ -505,7 +564,7 @@ export class UI {
   }
 
   renderAugments() {
-    const ids = this.v.me.augments;
+    const ids = this.subject.augments || [];
     $('augSection').classList.toggle('hidden', !ids.length);
     $('augList').innerHTML = ids.map((id) => {
       const a = AUGMENTS[id];
@@ -568,8 +627,9 @@ export class UI {
   }
 
   renderTraits() {
-    const units = boardUnits(this.v.me).map((b) => b.unit);
-    const bonus = traitBonus(this.v.me.augments, ruleTraitBonus(this.v.rule)) || {};
+    const p = this.subject;
+    const units = boardUnits(p).map((b) => b.unit);
+    const bonus = traitBonus(p.augments, ruleTraitBonus(this.v.rule)) || {};
     const counts = countTraits(units, bonus);
     const rows = Object.keys(counts).map((k) => ({ k, c: counts[k], tier: traitTier(k, counts[k]) }));
     rows.sort((a, b) => (b.tier - a.tier) || (b.c - a.c));
@@ -585,7 +645,8 @@ export class UI {
           <div class="tbp">${bps} ${need}${bonus[k] ? ` <span class="tcrest" title="Includes crests and the arena rule">+${bonus[k]} bonus</span>` : ''}</div>
           <div class="tdesc">${traitEffect(k, tier)}</div>
         </div></div>`;
-    }).join('') : '<div class="muted">Place units on the board to activate synergies. Hover one to see what it does.</div>';
+    }).join('') : this.scouting ? `<div class="muted">${esc(p.name)} has no units on the board.</div>`
+      : '<div class="muted">Place units on the board to activate synergies. Hover one to see what it does.</div>';
   }
 
   renderLobby() {
@@ -596,8 +657,10 @@ export class UI {
     $('lobby').innerHTML = list.map((p) => {
       const tag = p.isHuman && p.id !== v.pid && this.session.multiplayer ? '<span class="lp-tag">👤</span>' : '';
       const rdy = showReady && p.isHuman && p.alive ? `<span class="lp-ready ${p.ready ? 'on' : ''}">${p.ready ? '✔' : '…'}</span>` : '';
+      const scouted = p.id === this.scoutId;
       return `
-      <div class="lp ${p.id === v.pid ? 'me' : ''} ${p.alive ? '' : 'dead'} ${p.id === oppId ? 'opp' : ''}">
+      <div class="lp ${p.id === v.pid ? 'me' : ''} ${p.alive ? '' : 'dead'} ${p.id === oppId ? 'opp' : ''} ${scouted ? 'scouting' : ''}"
+        data-pid="${p.id}" title="${p.id === v.pid ? 'Your board' : scouted ? 'Click to go back to your board' : `Click to scout ${esc(p.name)}`}">
         <div class="lp-name">${p.alive ? '' : `#${p.placement} `}${tag}${esc(p.name)}${rdy}<span class="lp-lvl">Lv ${p.level}</span>${
   (p.augments || []).map((id) => `<span class="lp-aug" title="${AUGMENTS[id].name}: ${esc(AUGMENTS[id].desc)}">${AUGMENTS[id].icon}</span>`).join('')}</div>
         <div class="lp-bar ${p.hp < 30 ? 'low' : p.hp < 60 ? 'mid' : ''}"><div style="width:${Math.max(0, p.hp)}%"></div></div>
@@ -643,6 +706,13 @@ export class UI {
     const menu = $('menuBtn');
     if (menu) menu.onclick = () => this.h.backToMenu();
     const watch = $('watchBtn');
-    if (watch) watch.onclick = () => { this.spectating = true; ov.classList.add('hidden'); };
+    if (watch) {
+      watch.onclick = () => {
+        this.spectating = true;
+        ov.classList.add('hidden');
+        const leader = v.players.filter((p) => p.alive).sort((a, b) => b.hp - a.hp)[0];
+        if (leader) this.scout(leader.id);
+      };
+    }
   }
 }

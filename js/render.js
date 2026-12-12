@@ -603,8 +603,9 @@ export class Renderer {
     this.seenUnits = now;
   }
 
-  drawPlanningUnits(view) {
-    const p = view.me;
+  // p: the player whose board and bench to show (the viewer, or the player they're scouting).
+  drawPlanningUnits(p) {
+    if (this.seenFor !== p.id) { this.seenFor = p.id; this.seenUnits = null; } // no sparkles on switching boards
     this.checkStarUps(p);
     const dragUid = this.drag ? this.drag.unit.uid : null;
     if (!this.combat) {
@@ -823,7 +824,8 @@ export class Renderer {
   }
 
   // view: the player's snapshot. replay: { combat, flip } for the fight being watched, or null.
-  draw(view, replay, dt) {
+  // subject: the player whose board is shown (view.me, or a scouted player from view.players).
+  draw(view, replay, dt, subject = view.me) {
     const ctx = this.ctx;
     const c = replay ? replay.combat : null;
     if (c !== this.combat) this.setCombat(c, replay ? replay.flip : false);
@@ -838,12 +840,12 @@ export class Renderer {
     this.drawBoard(view);
     this.processEvents();
     this.drawCombatUnits(cdt);
-    this.drawPlanningUnits(view);
+    this.drawPlanningUnits(subject);
     this.drawEffects(cdt);
     this.drawParticles(cdt);
     ctx.restore();
 
-    if (view.phase === 'planning') {
+    if (view.phase === 'planning' && subject === view.me) {
       ctx.font = `700 12px ${NUM_FONT}`;
       ctx.textAlign = 'center';
       ctx.fillStyle = 'rgba(255,200,230,0.28)';
