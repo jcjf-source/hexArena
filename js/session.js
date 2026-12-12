@@ -7,8 +7,10 @@
 import { Game, MAX_PLAYERS, moveUnit } from './game.js';
 import { makeCode, openHostPeer, joinRoom } from './net.js';
 
-const PROTOCOL = 2; // bump when the snapshot or fight replay format changes
-const SYNC_EVERY = 1; // seconds between unprompted snapshot refreshes
+const PROTOCOL = 3; // bump when the snapshot or fight replay format changes
+// Seconds between unprompted snapshot refreshes. Solo games refresh too, so a scouted
+// bot's board shows the bots' background board tuning, which doesn't flag a change.
+const SYNC_EVERY = 1;
 
 export function cleanName(s, fallback = 'Player') {
   const n = String(s || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 16);
@@ -146,7 +148,7 @@ export class HostSession extends Session {
     if (!this.game) return;
     this.game.update(dt);
     this.sinceSync += dt;
-    if (this.dirty || (this.multiplayer && this.sinceSync >= SYNC_EVERY)) this.flush();
+    if (this.dirty || this.sinceSync >= SYNC_EVERY) this.flush();
     else if (this.view) this.view.timer = this.game.timer;
   }
 

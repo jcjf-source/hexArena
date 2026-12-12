@@ -12,6 +12,7 @@ const games = Number(process.argv[2] || 10);
 let replays = 0;
 let flipped = 0;
 let augPicks = 0;
+let scouted = 0;
 
 function assert(c, msg) { if (!c) throw new Error(msg); }
 
@@ -80,6 +81,26 @@ for (let g = 0; g < games; g++) {
       if (v.match.flip) flipped++;
     }
 
+    // Scouting: one snapshot carries every fight and every board, and any fight replayed
+    // from view.fights matches the host's result.
+    {
+      const scout = game.players[0];
+      const v = JSON.parse(JSON.stringify(game.viewFor(scout.id)));
+      assert(v.fights.length === game.matches.length, 'snapshot is missing fights');
+      for (const p of game.players) {
+        const vp = v.players[p.id];
+        assert(vp.id === p.id && JSON.stringify(vp.board) === JSON.stringify(p.board)
+          && JSON.stringify(vp.bench) === JSON.stringify(p.bench), `scouted board of player ${p.id} is stale`);
+      }
+      v.fights.forEach((f, i) => {
+        const host = game.matches[i].combat;
+        const c = new Combat(f.teamA, f.teamB, { ...f.opts, record: true }).runToEnd();
+        assert(c.winner === host.winner && c.units.map((u) => u.hp).join() === host.units.map((u) => u.hp).join(),
+          `scouted fight ${f.aId} vs ${f.bId} doesn't match the host`);
+        scouted++;
+      });
+    }
+
     // The host must not leave combat before the longest watched fight is over.
     const longest = Math.max(0, ...game.matches
       .filter((m) => m.a.isHuman || (!m.ghost && m.b && m.b.isHuman)).map((m) => m.combat.time));
@@ -105,7 +126,7 @@ for (let g = 0; g < games; g++) {
   for (const k in game.pool) assert(game.pool[k] >= 0, `pool negative for ${k}`);
 }
 
-console.log(`ok: ${games} games, ${replays} fight replays matched the host (${flipped} mirrored), ${augPicks} augment picks checked`);
+console.log(`ok: ${games} games, ${replays} fight replays matched the host (${flipped} mirrored), ${augPicks} augment picks checked, ${scouted} scouted fights matched`);
 
 // Fair rotation: n players (+ a ghost "bye" when odd) must each meet every
 // opponent exactly once per cycle of (even n ? n-1 : n) rounds.

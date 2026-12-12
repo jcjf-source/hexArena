@@ -39,11 +39,14 @@
       </aside>
       <section id="center">
         <div id="banner"></div>
-        <canvas id="board"></canvas>
+        <div id="boardWrap">
+          <canvas id="board"></canvas>
+          <div id="scoutBar" class="hidden"></div>
+        </div>
         <div id="augPick" class="hidden"></div>
       </section>
       <aside id="right">
-        <h3>Lobby</h3>
+        <h3 title="Click a player to scout their board">Lobby</h3>
         <div id="lobby"></div>
         <h3>Info</h3>
         <div id="info"><div class="muted">Hover a unit or shop card to see its stats.</div></div>
@@ -99,6 +102,7 @@
         <li><b>Terrain:</b> a few hexes on each half give a bonus to the unit standing on them (hover one to see what it does). Both sides get the same layout, mirrored, and it changes every few rounds.</li>
         <li><b>Gold:</b> 5 per round, plus 1 interest per 10 gold held (max 5), plus win/loss streak bonuses.</li>
         <li>Shortcuts: <kbd>D</kbd> reroll, <kbd>F</kbd> buy XP, <kbd>E</kbd> sell hovered unit, <kbd>Space</kbd> ready, right-click to sell. Drag a unit onto the shop to sell it.</li>
+        <li><b>Scouting:</b> click a player in the Lobby to see their board, bench and synergies, and to watch their fight. Click yourself or press <kbd>Esc</kbd> to go back.</li>
       </ul>
       <h3>Synergies</h3>
       <p class="muted small">Numbers in brackets are how many different units you need on the board for each tier.</p>

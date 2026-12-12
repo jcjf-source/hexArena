@@ -36,26 +36,39 @@ function backToMenu() {
   location.href = location.pathname; // fresh page, drops any ?join= code
 }
 
+let fightClock = { round: -1, t: 0 }; // game time since this round's fights began
+
+// The fight to show: the player's own, or the scouted player's. Returns { key, m, flip } or null.
+function watchedFight(v) {
+  const id = ui.scoutId ?? v.pid;
+  if (id === v.pid && v.match) return { key: `me`, m: v.match, flip: v.match.flip };
+  const f = (v.fights || []).find((x) => x.aId === id || (x.bId === id && !x.ghost));
+  // Both players of a fight share it, so the key includes the side being watched from.
+  return f ? { key: `${f.aId}:${f.bId}:${f.bId === id}`, m: f, flip: f.bId === id } : null;
+}
+
 // Rebuild the fight locally from the host's teams + seed, and step it at the host's speed.
+// Switching to another fight mid-round fast-forwards it to the same moment.
 function syncReplay(v, dt) {
-  const m = v.match;
-  if (!m || (v.phase !== 'combat' && v.phase !== 'results')) { replay = null; return; }
-  if (!replay || replay.round !== v.round) {
+  const fighting = v.phase === 'combat' || v.phase === 'results';
+  if (!fighting) { replay = null; fightClock = { round: -1, t: 0 }; return; }
+  if (fightClock.round !== v.round) fightClock = { round: v.round, t: 0 };
+  if (v.phase === 'combat') fightClock.t += dt * v.speed;
+  const w = watchedFight(v);
+  if (!w) { replay = null; return; }
+  if (!replay || replay.round !== v.round || replay.key !== w.key) {
     replay = {
       round: v.round,
-      flip: m.flip,
-      combat: new Combat(m.teamA, m.teamB, { ...m.opts, record: true }),
-      acc: 0,
+      key: w.key,
+      flip: w.flip,
+      combat: new Combat(w.m.teamA, w.m.teamB, { ...w.m.opts, record: true }),
     };
+    const c = replay.combat;
+    while (c.time + STEP <= fightClock.t && !c.over) c.step(STEP);
+    if (fightClock.t > 0.25) c.events.length = 0; // skip effects and sounds from the part we jumped over
   }
   const c = replay.combat;
-  if (v.phase === 'combat' && !c.over) {
-    replay.acc += dt * v.speed;
-    while (replay.acc >= STEP && !c.over) {
-      c.step(STEP);
-      replay.acc -= STEP;
-    }
-  }
+  while (c.time + STEP <= fightClock.t && !c.over) c.step(STEP);
 }
 
 const params = new URLSearchParams(location.search);
@@ -82,7 +95,7 @@ function frame() {
   const v = session && session.view;
   if (v) {
     ui.replay = replay;
-    renderer.draw(v, replay, dt);
+    renderer.draw(v, replay, dt, ui.subject);
     ui.tick(dt);
   }
   requestAnimationFrame(frame);
